@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>eduKRÉTA – Diák</title>
+  <link rel="stylesheet" href="/kreten/app.css" />
+  <link rel="stylesheet" href="/kreten/pages.css" />
+  <link rel="stylesheet" href="/kreten/glass.css" />
+  <style>
+    .k-shell { min-height: 100dvh; display: flex; flex-direction: column; }
+    .k-main { flex: 1; padding: 16px; max-width: 960px; margin: 0 auto; width: 100%; }
+    .k-nav { display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .k-nav button { white-space: nowrap; border: 0; background: transparent; color: inherit; opacity: .7; padding: 10px 12px; border-radius: 12px; cursor: pointer; font: inherit; }
+    .k-nav button.active { opacity: 1; background: rgba(255,255,255,.08); }
+    .card { border-radius: 16px; padding: 16px; margin-bottom: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); }
+    .muted { opacity: .65; font-size: 13px; }
+    .grade { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; font-weight: 700; background: rgba(99,140,255,.2); margin-right: 8px; }
+    .empty { text-align: center; padding: 48px 16px; opacity: .6; }
+    .login-box { max-width: 400px; margin: 48px auto; }
+    input { width: 100%; margin: 8px 0 12px; padding: 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.25); color: inherit; font: inherit; }
+    .btn { width: 100%; padding: 12px; border: 0; border-radius: 12px; font-weight: 600; cursor: pointer; background: #5b8cff; color: #fff; }
+    pre { white-space: pre-wrap; font-size: 12px; opacity: .8; }
+  </style>
+</head>
+<body class="theme-dark">
+  <div id="loginView" class="login-box card">
+    <h2>eduKRÉTA</h2>
+    <p class="muted">Diák belépés (KRETÉN UI + saját API)</p>
+    <label class="muted">Intézménykód</label>
+    <input id="inst" placeholder="pl. demo" />
+    <label class="muted">Felhasználónév</label>
+    <input id="user" />
+    <label class="muted">Jelszó</label>
+    <input id="pass" type="password" />
+    <button class="btn" id="loginBtn">Belépés</button>
+    <p class="muted" id="err" style="color:#f88;display:none;margin-top:10px"></p>
+  </div>
+
+  <div id="app" class="k-shell" style="display:none">
+    <header class="k-nav" id="nav">
+      <button data-page="home" class="active">Kezdőlap</button>
+      <button data-page="grades">Jegyek</button>
+      <button data-page="timetable">Órarend</button>
+      <button data-page="absences">Hiányzások</button>
+      <button data-page="homework">Házi</button>
+      <button data-page="messages">Üzenetek</button>
+      <button data-page="lep">LEP</button>
+      <button id="logoutBtn">Kilépés</button>
+    </header>
+    <main class="k-main" id="content"></main>
+  </div>
+
+<script>
+const API = ""; // same origin
+let token = localStorage.getItem("edukreta_token") || "";
+let inst = localStorage.getItem("institute_code") || "demo";
+document.getElementById("inst").value = inst;
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const r = await fetch(API + path, { ...opts, headers });
+  if (r.status === 401) { logout(); throw new Error("unauthorized"); }
+  const t = await r.text();
+  try { return JSON.parse(t); } catch { return t; }
+}
+
+function logout() {
+  token = "";
+  localStorage.removeItem("edukreta_token");
+  location.reload();
+}
+
+document.getElementById("loginBtn").onclick = async () => {
+  inst = document.getElementById("inst").value.trim();
+  const body = new URLSearchParams({
+    username: document.getElementById("user").value.trim(),
+    password: document.getElementById("pass").value,
+    institute_code: inst,
+    grant_type: "password",
+    client_id: "kreta-ellenorzo-mobile"
+  });
+  try {
+    const r = await fetch("/connect/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "login_failed");
+    token = j.access_token;
+    localStorage.setItem("edukreta_token", token);
+    localStorage.setItem("institute_code", inst);
+    document.getElementById("loginView").style.display = "none";
+    document.getElementById("app").style.display = "flex";
+    show("home");
+  } catch (e) {
+    const err = document.getElementById("err");
+    err.style.display = "block";
+    err.textContent = String(e.message || e);
+  }
+};
+
+document.getElementById("logoutBtn").onclick = logout;
+document.querySelectorAll("#nav button[data-page]").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("#nav button[data-page]").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    show(b.dataset.page);
+  };
+});
+
+function fmtDate(s) {
+  if (!s) return "";
+  try { return new Date(s).toLocaleString("hu-HU"); } catch { return s; }
+}
+
+async function show(page) {
+  const el = document.getElementById("content");
+  el.innerHTML = "<p class='muted'>Betöltés…</p>";
+  try {
+    if (page === "home") {
+      const profile = await api("/ellenorzo/v3/sajat/TanuloAdatlap").catch(() => ({}));
+      const name = profile?.Nev || profile?.name || "Diák";
+      el.innerHTML = `<div class="card"><h2>Szia, ${name}</h2>
+        <p class="muted">eduKRÉTA · KRETÉN stílusú felület</p></div>
+        <div class="card"><p class="muted">Válassz menüpontot: jegyek, órarend, hiányzások…</p></div>`;
+    } else if (page === "grades") {
+      const data = await api("/ellenorzo/v3/sajat/Ertekelesek");
+      const list = Array.isArray(data) ? data : (data?.Ertekelesek || []);
+      if (!list.length) { el.innerHTML = "<div class='empty'>Nincs jegy</div>"; return; }
+      el.innerHTML = list.map(g => {
+        const val = g.SzamErtek || g.SzovegesErtek || g.szamErtek || "?";
+        const subj = g.Tantargy?.Nev || g.TantargyNeve || g.tantargy || "—";
+        const date = fmtDate(g.KeszitesDatuma || g.RogzitesDatuma);
+        return `<div class="card"><span class="grade">${val}</span><b>${subj}</b>
+          <div class="muted">${date} ${g.Tema || g.tema || ""}</div></div>`;
+      }).join("");
+    } else if (page === "timetable") {
+      const data = await api("/ellenorzo/v3/sajat/OrarendElemek");
+      const list = Array.isArray(data) ? data : (data?.OrarendElemek || []);
+      if (!list.length) { el.innerHTML = "<div class='empty'>Nincs órarend</div>"; return; }
+      el.innerHTML = list.map(l => {
+        const subj = l.Tantargy?.Nev || l.Nev || l.tantargy || "Óra";
+        const room = l.TeremNeve || l.terem || "";
+        const from = l.KezdoDatum || l.Ora || "";
+        return `<div class="card"><b>${subj}</b> <span class="muted">${room}</span>
+          <div class="muted">${from}</div></div>`;
+      }).join("");
+    } else if (page === "absences") {
+      const data = await api("/ellenorzo/v3/sajat/Mulasztasok");
+      const list = Array.isArray(data) ? data : [];
+      el.innerHTML = list.length ? list.map(a =>
+        `<div class="card"><b>${a.Tipus?.Nev || a.tipus || "Hiányzás"}</b>
+         <div class="muted">${fmtDate(a.Datum || a.KezdoDatum)} · ${a.IgazolasAllapota?.Nev || ""}</div></div>`
+      ).join("") : "<div class='empty'>Nincs hiányzás</div>";
+    } else if (page === "homework") {
+      const data = await api("/ellenorzo/v3/sajat/HaziFeladatok");
+      const list = Array.isArray(data) ? data : [];
+      el.innerHTML = list.length ? list.map(h =>
+        `<div class="card"><b>${h.TantargyNeve || h.Tantargy?.Nev || "Házi"}</b>
+         <div class="muted">${h.Szoveg || h.Leiras || ""}</div>
+         <div class="muted">Határidő: ${fmtDate(h.Hatarido || h.hatarido)}</div></div>`
+      ).join("") : "<div class='empty'>Nincs házi</div>";
+    } else if (page === "messages") {
+      const data = await api("/ellenorzo/v3/sajat/FaliujsagElemek").catch(() => null)
+        || await api("/integration-kretamobile-api/v1/uzenetek").catch(() => []);
+      const list = Array.isArray(data) ? data : [];
+      el.innerHTML = list.length ? list.map(m =>
+        `<div class="card"><b>${m.Cim || m.targy || m.title || "Üzenet"}</b>
+         <div class="muted">${fmtDate(m.Datum || m.date)}</div>
+         <div>${m.Szoveg || m.szoveg || m.body || ""}</div></div>`
+      ).join("") : "<div class='empty'>Nincs üzenet</div>";
+    } else if (page === "lep") {
+      const data = await api("/kapcsolodas/LEP/EventJoin").catch(() => null);
+      // fallback list from getlepevents style if exists
+      let list = Array.isArray(data) ? data : [];
+      if (!list.length) {
+        try {
+          const r = await api("/ellenorzo/v3/sajat/FaliujsagElemek");
+          list = [];
+        } catch (_) {}
+      }
+      // try common LEP endpoint used in eduKRÉTA
+      try {
+        const lep = await fetch("/edukaciozrt/LERVIN/LEP2/eloadasidopontresztvevointezmeny/external/get", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+          body: "{}"
+        }).then(r => r.json());
+        if (Array.isArray(lep) && lep.length) list = lep;
+      } catch (_) {}
+      el.innerHTML = list.length ? list.map(e =>
+        `<div class="card"><b>${e.Cim || e.cim || e.Uid || "LEP esemény"}</b>
+         <div class="muted">${e.Kezdet || e.kezdet || ""} ${e.Hely || ""}</div></div>`
+      ).join("") : "<div class='empty'>Nincs LEP esemény</div>";
+    }
+  } catch (e) {
+    el.innerHTML = `<div class="card" style="color:#f88">${e.message || e}</div>`;
+  }
+}
+
+if (token) {
+  document.getElementById("loginView").style.display = "none";
+  document.getElementById("app").style.display = "flex";
+  show("home");
+}
+</script>
+</body>
+</html>
